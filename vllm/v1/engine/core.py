@@ -207,6 +207,20 @@ class EngineCore:
         )
         self.async_scheduling = vllm_config.scheduler_config.async_scheduling
 
+        # Batch waiting configuration for improved first-batch efficiency
+        self.min_batch_size = vllm_config.scheduler_config.min_batch_size
+        self.min_batch_timeout_s = (
+            vllm_config.scheduler_config.min_batch_timeout_ms / 1000.0
+        )
+        self._batch_wait_start_time: float | None = None
+
+        if self.min_batch_size > 1:
+            logger.info(
+                "Batch waiting enabled: min_batch_size=%d, timeout=%.1fms",
+                self.min_batch_size,
+                vllm_config.scheduler_config.min_batch_timeout_ms,
+            )
+
         self.aborts_queue = queue.Queue[list[str]]()
         # Mark the startup heap as static so that it's ignored by GC.
         # Reduces pause times of oldest generation collections.
@@ -366,6 +380,63 @@ class EngineCore:
         )
         self._iteration_index += 1
 
+    def _should_wait_for_batch(self) -> bool:
+        """Check if we should wait for more requests before scheduling.
+
+        Returns True if:
+        - min_batch_size > 1 (batch waiting is enabled)
+        - No requests are currently running (first batch scenario)
+        - Fewer than min_batch_size requests are waiting
+        - Timeout has not been reached (if timeout > 0)
+
+        Returns False otherwise, allowing scheduling to proceed.
+        """
+        if self.min_batch_size <= 1:
+            return False
+
+        num_running, num_waiting = self.scheduler.get_request_counts()
+
+        # Only apply batch waiting when no requests are running
+        # (i.e., first batch or after all requests complete)
+        if num_running > 0:
+            self._batch_wait_start_time = None
+            return False
+
+        # Check if we have enough waiting requests
+        if num_waiting >= self.min_batch_size:
+            self._batch_wait_start_time = None
+            return False
+
+        # No waiting requests, nothing to wait for
+        if num_waiting == 0:
+            self._batch_wait_start_time = None
+            return False
+
+        # Start the wait timer if not already started
+        current_time = time.time()
+        if self._batch_wait_start_time is None:
+            self._batch_wait_start_time = current_time
+            logger.debug(
+                "Waiting for batch: %d/%d requests, starting timer",
+                num_waiting,
+                self.min_batch_size,
+            )
+
+        # Check timeout (0 means wait indefinitely)
+        if self.min_batch_timeout_s > 0:
+            elapsed = current_time - self._batch_wait_start_time
+            if elapsed >= self.min_batch_timeout_s:
+                logger.debug(
+                    "Batch wait timeout reached after %.1fms, proceeding with %d requests",
+                    elapsed * 1000,
+                    num_waiting,
+                )
+                self._batch_wait_start_time = None
+                return False
+
+        # Continue waiting
+        return True
+
     def step(self) -> tuple[dict[int, EngineCoreOutputs], bool]:
         """Schedule, execute, and make output.
 
@@ -377,6 +448,11 @@ class EngineCore:
         # or finished and not yet removed from the batch.
         if not self.scheduler.has_requests():
             return {}, False
+
+        # Check if we should wait for more requests to accumulate
+        if self._should_wait_for_batch():
+            return {}, False
+
         scheduler_output = self.scheduler.schedule()
         future = self.model_executor.execute_model(scheduler_output, non_block=True)
         grammar_output = self.scheduler.get_grammar_bitmask(scheduler_output)
@@ -433,7 +509,7 @@ class EngineCore:
 
         model_executed = False
         deferred_scheduler_output = None
-        if self.scheduler.has_requests():
+        if self.scheduler.has_requests() and not self._should_wait_for_batch():
             scheduler_output = self.scheduler.schedule()
             exec_future = self.model_executor.execute_model(
                 scheduler_output, non_block=True

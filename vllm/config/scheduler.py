@@ -141,6 +141,20 @@ class SchedulerConfig:
     while a larger value (e.g., 10) reduces host overhead and may increase throughput
     by batching multiple tokens before sending."""
 
+    min_batch_size: int = Field(default=1, ge=1)
+    """Minimum number of waiting requests before scheduling a new batch.
+    The scheduler will wait until this many requests are queued OR until
+    min_batch_timeout_ms has elapsed, whichever comes first. Set to 1 to
+    disable batch waiting (default behavior). Only applies when there are
+    no running requests (i.e., first batch or after all requests complete)."""
+
+    min_batch_timeout_ms: float = Field(default=0.0, ge=0.0)
+    """Maximum time in milliseconds to wait for min_batch_size requests.
+    If this timeout is reached before min_batch_size requests arrive,
+    scheduling proceeds with whatever requests are available.
+    Set to 0 for no timeout (wait indefinitely for min_batch_size).
+    Only applies when min_batch_size > 1."""
+
     @staticmethod
     def default_factory(**kwargs):
         """

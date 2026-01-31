@@ -57,6 +57,8 @@ def create_scheduler(
     pipeline_parallel_size: int = 1,
     use_ec_connector: bool = False,
     ec_role: str | None = None,
+    min_batch_size: int = 1,
+    min_batch_timeout_ms: float = 0.0,
 ) -> Scheduler | AsyncScheduler:
     """Create scheduler under test.
 
@@ -67,6 +69,8 @@ def create_scheduler(
       enable_prefix_caching: optionally force APC config
                              (True/False) or use default
                              (False)
+      min_batch_size: minimum batch size before scheduling
+      min_batch_timeout_ms: timeout for batch waiting in ms
 
     Returns:
       {class}`Scheduler` instance
@@ -89,6 +93,8 @@ def create_scheduler(
         enable_chunked_prefill=enable_chunked_prefill,
         async_scheduling=async_scheduling,
         is_encoder_decoder=model_config.is_encoder_decoder,
+        min_batch_size=min_batch_size,
+        min_batch_timeout_ms=min_batch_timeout_ms,
     )
     # Cache config, optionally force APC
     cache_config = CacheConfig(

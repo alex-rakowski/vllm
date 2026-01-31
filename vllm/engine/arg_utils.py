@@ -572,6 +572,8 @@ class EngineArgs:
     async_scheduling: bool | None = SchedulerConfig.async_scheduling
 
     stream_interval: int = SchedulerConfig.stream_interval
+    min_batch_size: int = SchedulerConfig.min_batch_size
+    min_batch_timeout_ms: float = SchedulerConfig.min_batch_timeout_ms
 
     kv_sharing_fast_prefill: bool = CacheConfig.kv_sharing_fast_prefill
     optimization_level: OptimizationLevel = VllmConfig.optimization_level
@@ -1134,6 +1136,12 @@ class EngineArgs:
         scheduler_group.add_argument(
             "--stream-interval", **scheduler_kwargs["stream_interval"]
         )
+        scheduler_group.add_argument(
+            "--min-batch-size", **scheduler_kwargs["min_batch_size"]
+        )
+        scheduler_group.add_argument(
+            "--min-batch-timeout-ms", **scheduler_kwargs["min_batch_timeout_ms"]
+        )
 
         # Compilation arguments
         compilation_kwargs = get_kwargs(CompilationConfig)
@@ -1641,6 +1649,8 @@ class EngineArgs:
             disable_hybrid_kv_cache_manager=self.disable_hybrid_kv_cache_manager,
             async_scheduling=self.async_scheduling,
             stream_interval=self.stream_interval,
+            min_batch_size=self.min_batch_size,
+            min_batch_timeout_ms=self.min_batch_timeout_ms,
         )
 
         if not model_config.is_multimodal_model and self.default_mm_loras:
