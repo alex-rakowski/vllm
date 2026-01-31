@@ -574,6 +574,15 @@ class EngineArgs:
     stream_interval: int = SchedulerConfig.stream_interval
     min_batch_size: int = SchedulerConfig.min_batch_size
     min_batch_timeout_ms: float = SchedulerConfig.min_batch_timeout_ms
+    enable_adaptive_batching: bool = SchedulerConfig.enable_adaptive_batching
+    adaptive_batch_max_wait_ms: float = (
+        SchedulerConfig.adaptive_batch_max_wait_ms)
+    adaptive_batch_patience_factor: float = (
+        SchedulerConfig.adaptive_batch_patience_factor)
+    adaptive_batch_ema_alpha: float = (
+        SchedulerConfig.adaptive_batch_ema_alpha)
+    adaptive_batch_clamping_factor: float = (
+        SchedulerConfig.adaptive_batch_clamping_factor)
 
     kv_sharing_fast_prefill: bool = CacheConfig.kv_sharing_fast_prefill
     optimization_level: OptimizationLevel = VllmConfig.optimization_level
@@ -802,6 +811,42 @@ class EngineArgs:
         )
         parallel_group.add_argument(
             "--data-parallel-size", "-dp", **parallel_kwargs["data_parallel_size"]
+        )
+        parser.add_argument(
+            "--enable-adaptive-batching",
+            action="store_true",
+            help="Enable adaptive batch waiting based on request arrival rate.",
+        )
+        parser.add_argument(
+            "--adaptive-batch-max-wait-ms",
+            type=float,
+            default=SchedulerConfig.adaptive_batch_max_wait_ms,
+            help="Maximum wait time in ms for adaptive batching.",
+        )
+        parser.add_argument(
+            "--adaptive-batch-patience-factor",
+            type=float,
+            default=SchedulerConfig.adaptive_batch_patience_factor,
+            help="Multiplier for EMA IAT to determine wait time.",
+        )
+        parser.add_argument(
+            "--adaptive-batch-ema-alpha",
+            type=float,
+            default=SchedulerConfig.adaptive_batch_ema_alpha,
+            help="Smoothing factor for EMA IAT (0.0 to 1.0).",
+        )
+        parser.add_argument(
+            "--adaptive-batch-clamping-factor",
+            type=float,
+            default=SchedulerConfig.adaptive_batch_clamping_factor,
+            help="Clamping factor for outlier protection (x max_wait_ms).",
+        )
+        parser.add_argument(
+            "--scheduler-delay-factor",
+            type=float,
+            default=0.0,
+            help="Data parallel rank of this instance. "
+            "When set, enables external load balancer mode.",
         )
         parallel_group.add_argument(
             "--data-parallel-rank",
@@ -1651,6 +1696,11 @@ class EngineArgs:
             stream_interval=self.stream_interval,
             min_batch_size=self.min_batch_size,
             min_batch_timeout_ms=self.min_batch_timeout_ms,
+            enable_adaptive_batching=self.enable_adaptive_batching,
+            adaptive_batch_max_wait_ms=self.adaptive_batch_max_wait_ms,
+            adaptive_batch_patience_factor=self.adaptive_batch_patience_factor,
+            adaptive_batch_ema_alpha=self.adaptive_batch_ema_alpha,
+            adaptive_batch_clamping_factor=self.adaptive_batch_clamping_factor,
         )
 
         if not model_config.is_multimodal_model and self.default_mm_loras:

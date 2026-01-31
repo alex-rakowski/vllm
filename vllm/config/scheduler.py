@@ -148,12 +148,48 @@ class SchedulerConfig:
     disable batch waiting (default behavior). Only applies when there are
     no running requests (i.e., first batch or after all requests complete)."""
 
-    min_batch_timeout_ms: float = Field(default=0.0, ge=0.0)
-    """Maximum time in milliseconds to wait for min_batch_size requests.
-    If this timeout is reached before min_batch_size requests arrive,
-    scheduling proceeds with whatever requests are available.
-    Set to 0 for no timeout (wait indefinitely for min_batch_size).
-    Only applies when min_batch_size > 1."""
+    min_batch_timeout_ms: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Maximum time in ms to wait for min_batch_size requests. "
+        "only effective if min_batch_size > 1."
+    )
+    enable_adaptive_batching: bool = Field(
+        default=False,
+        description="Enable adaptive batch waiting based on request arrival rate. "
+        "The scheduler tracks the Inter-Arrival Time (IAT) of requests and "
+        "dynamically adjusts wait times to maximize batch sizes while "
+        "minimizing latency impact during high-load bursts."
+    )
+    adaptive_batch_max_wait_ms: float = Field(
+        default=20.0,
+        ge=0.0,
+        description="The absolute maximum time in ms the scheduler will wait "
+        "for a batch to fill. This acts as a safety ceiling for tail latency."
+    )
+    adaptive_batch_patience_factor: float = Field(
+        default=1.5,
+        ge=1.0,
+        description="The patience multiplier (K). The scheduler sets the "
+        "dynamic timeout to K * EMA(IAT). For example, 1.5 means the "
+        "scheduler waits 50% longer than the average expected arrival time."
+    )
+    adaptive_batch_ema_alpha: float = Field(
+        default=0.1,
+        ge=0.0,
+        le=1.0,
+        description="The smoothing factor (alpha) for the Exponential Moving "
+        "Average of request arrival times. Higher values make the scheduler "
+        "react faster to sudden changes in traffic density (0.0 to 1.0)."
+    )
+    adaptive_batch_clamping_factor: float = Field(
+        default=2.0,
+        ge=1.0,
+        description="The outlier protection factor. Clamps incoming IAT "
+        "values to this factor multiplied by adaptive_batch_max_wait_ms. "
+        "This prevents the EMA from being poisoned by long idle periods, "
+        "allowing the scheduler to recover quickly when a new burst starts."
+    )
 
     @staticmethod
     def default_factory(**kwargs):

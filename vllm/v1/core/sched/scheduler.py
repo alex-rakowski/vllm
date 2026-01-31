@@ -138,6 +138,11 @@ class Scheduler(SchedulerInterface):
                 config=self.vllm_config, role=ECConnectorRole.SCHEDULER
             )
 
+        # Adaptive Batching State
+        self.enable_adaptive_batching = self.scheduler_config.enable_adaptive_batching
+        self.last_request_time: float | None = None
+        self.iat_ema: float | None = None  # Inter-Arrival Time Exponential Moving Average
+
         num_gpu_blocks = self.cache_config.num_gpu_blocks
         assert num_gpu_blocks is not None and num_gpu_blocks > 0
 
@@ -1611,6 +1616,32 @@ class Scheduler(SchedulerInterface):
         return len(self.running), len(self.waiting)
 
     def add_request(self, request: Request) -> None:
+        # Update IAT estimator for adaptive batching (new requests only)
+        if self.enable_adaptive_batching:
+            current_time = time.time()
+            if self.last_request_time is not None:
+                current_iat = current_time - self.last_request_time
+                
+                # 1. Input Filtering: Clamp the individual IAT to avoid extreme noise.
+                max_iat_input = (self.scheduler_config.adaptive_batch_max_wait_ms / 1000.0) * self.scheduler_config.adaptive_batch_clamping_factor
+                clamped_iat = min(current_iat, max_iat_input)
+
+                if self.iat_ema is None:
+                    self.iat_ema = clamped_iat
+                else:
+                    alpha = self.scheduler_config.adaptive_batch_ema_alpha
+                    # 2. Update EMA state
+                    new_ema = alpha * clamped_iat + (1.0 - alpha) * self.iat_ema
+                    
+                    # 3. State Saturation: Clamp the EMA itself to prevent "windup".
+                    # The EMA shouldn't stay higher than what's functionally useful.
+                    max_ema_useful = (self.scheduler_config.adaptive_batch_max_wait_ms / 1000.0) / self.scheduler_config.adaptive_batch_patience_factor
+                    self.iat_ema = min(new_ema, max_ema_useful)
+            
+                print(f"[DEBUG] Request added. IAT: {current_iat*1000:.2f}ms (filter: {clamped_iat*1000:.2f}ms) | EMA: {self.iat_ema*1000 if self.iat_ema else 0:.2f}ms", flush=True)
+            
+            self.last_request_time = current_time
+
         existing = self.requests.get(request.request_id)
         if existing is not None:
             update = StreamingUpdate.from_request(request)

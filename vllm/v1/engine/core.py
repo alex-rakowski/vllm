@@ -212,6 +212,12 @@ class EngineCore:
         self.min_batch_timeout_s = (
             vllm_config.scheduler_config.min_batch_timeout_ms / 1000.0
         )
+        self.enable_adaptive_batching = (
+            vllm_config.scheduler_config.enable_adaptive_batching
+        )
+        self.adaptive_batch_max_wait_s = (
+            vllm_config.scheduler_config.adaptive_batch_max_wait_ms / 1000.0
+        )
         self._batch_wait_start_time: float | None = None
 
         if self.min_batch_size > 1:
@@ -422,13 +428,33 @@ class EngineCore:
                 self.min_batch_size,
             )
 
+        # Determine the timeout
+        timeout_s = self.min_batch_timeout_s
+
+        # Adaptive Logic: Bypass fixed timeout if enabled
+        if self.enable_adaptive_batching:
+            # Get IAT from scheduler
+            iat_avg = self.scheduler.iat_ema
+            if iat_avg is not None:
+                # Dynamic timeout = K * EMA(IAT)
+                patience = self.vllm_config.scheduler_config.adaptive_batch_patience_factor
+                adaptive_timeout = iat_avg * patience
+                # Clamp to max configured wait
+                timeout_s = min(adaptive_timeout, self.adaptive_batch_max_wait_s)
+            else:
+                # No data yet (cold start), default to max wait to be safe
+                # (or could default to 0 for instant start)
+                timeout_s = self.adaptive_batch_max_wait_s
+
         # Check timeout (0 means wait indefinitely)
-        if self.min_batch_timeout_s > 0:
+        if timeout_s > 0:
             elapsed = current_time - self._batch_wait_start_time
-            if elapsed >= self.min_batch_timeout_s:
+            if elapsed >= timeout_s:
                 logger.debug(
-                    "Batch wait timeout reached after %.1fms, proceeding with %d requests",
+                    "Batch wait timeout reached after %.1fms (limit %.1fms), "
+                    "proceeding with %d requests",
                     elapsed * 1000,
+                    timeout_s * 1000,
                     num_waiting,
                 )
                 self._batch_wait_start_time = None
@@ -436,6 +462,35 @@ class EngineCore:
 
         # Continue waiting
         return True
+
+    def _get_batch_wait_timeout(self) -> float | None:
+        """Returns the remaining wait time in seconds, or None if not waiting."""
+        if not self._should_wait_for_batch():
+            return None
+        
+        # Calculate remaining time
+        if self._batch_wait_start_time is None:
+            # Should have been started by _should_wait_for_batch
+            return 0.1 # Fallback
+            
+        current_time = time.time()
+        timeout_limit = self.min_batch_timeout_s
+        if self.enable_adaptive_batching:
+             # Re-calculate adaptive timeout to be consistent
+             iat_avg = self.scheduler.iat_ema
+             if iat_avg is not None:
+                 patience = self.vllm_config.scheduler_config.adaptive_batch_patience_factor
+                 timeout_limit = min(iat_avg * patience, self.adaptive_batch_max_wait_s)
+                 print(f"[DEBUG] Batch Wait: Adaptive Timeout={timeout_limit*1000:.2f}ms (EMA={iat_avg*1000:.2f}ms)", flush=True)
+             else:
+                 timeout_limit = self.adaptive_batch_max_wait_s
+        
+        if timeout_limit <= 0:
+            return None
+            
+        elapsed = current_time - self._batch_wait_start_time
+        remaining = timeout_limit - elapsed
+        return max(0.0, remaining)
 
     def step(self) -> tuple[dict[int, EngineCoreOutputs], bool]:
         """Schedule, execute, and make output.
@@ -1041,24 +1096,46 @@ class EngineCoreProc(EngineCore):
             # 2) Step the engine core and return the outputs.
             self._process_engine_step()
 
+        self.input_queue_get = self.input_queue.get
+
     def _process_input_queue(self):
         """Exits when an engine step needs to be performed."""
-
+        # Use a local reference to avoid repeated attribute access
+        input_queue_get = self.input_queue.get
+        
         waited = False
         while (
             not self.engines_running
-            and not self.scheduler.has_requests()
+            and (not self.scheduler.has_requests() or self._should_wait_for_batch())
             and not self.batch_queue
         ):
-            if self.input_queue.empty():
-                # Drain aborts queue; all aborts are also processed via input_queue.
-                with self.aborts_queue.mutex:
-                    self.aborts_queue.queue.clear()
-                if logger.isEnabledFor(DEBUG):
-                    logger.debug("EngineCore waiting for work.")
-                    waited = True
-            req = self.input_queue.get()
-            self._handle_client_request(*req)
+            # Calculate timeout if we are batch-waiting
+            timeout = None
+            if self.scheduler.has_requests():
+                timeout = self._get_batch_wait_timeout()
+            
+            try:
+                # If we are waiting for a batch, block with timeout.
+                # If we are simply idle (no requests), block indefinitely (timeout=None).
+                if timeout is not None:
+                     req = input_queue_get(timeout=timeout)
+                elif self.input_queue.empty():
+                    # Drain aborts queue; all aborts are also processed via input_queue.
+                    with self.aborts_queue.mutex:
+                        self.aborts_queue.queue.clear()
+                    if logger.isEnabledFor(DEBUG):
+                        logger.debug("EngineCore waiting for work.")
+                        waited = True
+                    req = input_queue_get()
+                else:
+                    req = input_queue_get()
+                    
+                self._handle_client_request(*req)
+
+            except queue.Empty:
+                # Timed out waiting for new requests, loop back to check _should_wait_for_batch
+                # which will eventually return False -> exit loop -> step()
+                continue
 
         if waited:
             logger.debug("EngineCore loop active.")
