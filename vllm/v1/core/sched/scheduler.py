@@ -139,7 +139,6 @@ class Scheduler(SchedulerInterface):
             )
 
         # Adaptive Batching State
-        self.enable_adaptive_batching = self.scheduler_config.enable_adaptive_batching
         self.last_request_time: float | None = None
         self.iat_ema: float | None = None  # Inter-Arrival Time Exponential Moving Average
 
@@ -1617,7 +1616,7 @@ class Scheduler(SchedulerInterface):
 
     def add_request(self, request: Request) -> None:
         # Update IAT estimator for adaptive batching (new requests only)
-        if self.enable_adaptive_batching:
+        if self.scheduler_config.enable_adaptive_batching:
             current_time = time.time()
             if self.last_request_time is not None:
                 current_iat = current_time - self.last_request_time
@@ -1638,7 +1637,9 @@ class Scheduler(SchedulerInterface):
                     max_ema_useful = (self.scheduler_config.adaptive_batch_max_wait_ms / 1000.0) / self.scheduler_config.adaptive_batch_patience_factor
                     self.iat_ema = min(new_ema, max_ema_useful)
             
-                print(f"[DEBUG] Request added. IAT: {current_iat*1000:.2f}ms (filter: {clamped_iat*1000:.2f}ms) | EMA: {self.iat_ema*1000 if self.iat_ema else 0:.2f}ms", flush=True)
+                logger.debug("Request added. IAT: %.2fms (filter: %.2fms) | EMA: %.2fms",
+                             current_iat * 1000, clamped_iat * 1000,
+                             (self.iat_ema * 1000 if self.iat_ema else 0))
             
             self.last_request_time = current_time
 

@@ -136,6 +136,12 @@ class EngineCoreClient(ABC):
     def profile(self, is_start: bool = True) -> None:
         raise NotImplementedError
 
+    def get_scheduler_config(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def update_scheduler_config(self, params: dict[str, Any]) -> None:
+        raise NotImplementedError
+
     def reset_mm_cache(self) -> None:
         raise NotImplementedError
 
@@ -206,6 +212,12 @@ class EngineCoreClient(ABC):
         raise NotImplementedError
 
     async def profile_async(self, is_start: bool = True) -> None:
+        raise NotImplementedError
+
+    async def get_scheduler_config_async(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def update_scheduler_config_async(self, params: dict[str, Any]) -> None:
         raise NotImplementedError
 
     async def reset_mm_cache_async(self) -> None:
@@ -289,6 +301,12 @@ class InprocClient(EngineCoreClient):
 
     def profile(self, is_start: bool = True) -> None:
         self.engine_core.profile(is_start)
+
+    def get_scheduler_config(self) -> dict[str, Any]:
+        return self.engine_core.get_scheduler_config()
+
+    def update_scheduler_config(self, params: dict[str, Any]) -> None:
+        self.engine_core.update_scheduler_config(params)
 
     def reset_mm_cache(self) -> None:
         self.engine_core.reset_mm_cache()
@@ -755,6 +773,12 @@ class SyncMPClient(MPClient):
     def profile(self, is_start: bool = True) -> None:
         self.call_utility("profile", is_start)
 
+    def get_scheduler_config(self) -> dict[str, Any]:
+        return self.call_utility("get_scheduler_config")
+
+    def update_scheduler_config(self, params: dict[str, Any]) -> None:
+        self.call_utility("update_scheduler_config", params)
+
     def reset_mm_cache(self) -> None:
         self.call_utility("reset_mm_cache")
 
@@ -963,6 +987,13 @@ class AsyncMPClient(MPClient):
     async def profile_async(self, is_start: bool = True) -> None:
         await self.call_utility_async("profile", is_start)
 
+    async def get_scheduler_config_async(self) -> dict[str, Any]:
+        return await self.call_utility_async("get_scheduler_config")
+
+    async def update_scheduler_config_async(self,
+                                            params: dict[str, Any]) -> None:
+        await self.call_utility_async("update_scheduler_config", params)
+
     async def reset_mm_cache_async(self) -> None:
         await self.call_utility_async("reset_mm_cache")
 
@@ -1149,6 +1180,14 @@ class DPAsyncMPClient(AsyncMPClient):
             run_engine_stats_update_task()
         )
 
+    async def call_utility_async(self, method: str, *args) -> Any:
+        # Configuration and utility calls should be broadcast to all engines.
+        # Only the result from the first engine is returned.
+        return (await asyncio.gather(*[
+            self._call_utility_async(method, *args, engine=engine)
+            for engine in self.core_engines
+        ]))[0]
+
     async def add_request_async(self, request: EngineCoreRequest) -> None:
         self._ensure_stats_update_task()
 
@@ -1228,17 +1267,6 @@ class DPLBAsyncMPClient(DPAsyncMPClient):
         # Record which engine is chosen for this request, to handle aborts.
         self.reqs_in_flight[request.request_id] = chosen_engine
         return chosen_engine
-
-    async def call_utility_async(self, method: str, *args) -> Any:
-        # Only the result from the first engine is returned.
-        return (
-            await asyncio.gather(
-                *[
-                    self._call_utility_async(method, *args, engine=engine)
-                    for engine in self.core_engines
-                ]
-            )
-        )[0]
 
     @staticmethod
     async def process_engine_outputs(

@@ -905,6 +905,17 @@ class AsyncLLM(EngineClient):
     async def is_sleeping(self) -> bool:
         return await self.engine_core.is_sleeping_async()
 
+    async def get_scheduler_config(self) -> dict[str, Any]:
+        return await self.engine_core.get_scheduler_config_async()
+
+    async def update_scheduler_config(self, params: dict[str, Any]) -> None:
+        await self.engine_core.update_scheduler_config_async(params)
+        # Update local config to stay in sync
+        config = self.vllm_config.scheduler_config
+        for key, value in params.items():
+            if hasattr(config, key):
+                setattr(config, key, value)
+
     async def add_lora(self, lora_request: LoRARequest) -> bool:
         """Load a new LoRA adapter into the engine for future requests."""
         return await self.engine_core.add_lora_async(lora_request)

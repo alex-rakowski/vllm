@@ -22,6 +22,12 @@ def register_vllm_serve_api_routers(app: FastAPI):
 
     attach_lora_router(app)
 
+    from vllm.entrypoints.serve.scheduler.api_router import (
+        attach_router as attach_scheduler_router,
+    )
+
+    attach_scheduler_router(app)
+
     from vllm.entrypoints.serve.elastic_ep.api_router import (
         attach_router as attach_elastic_ep_router,
     )

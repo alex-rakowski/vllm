@@ -428,10 +428,11 @@ class EngineCore:
                 self.min_batch_size,
             )
 
-        # Determine the timeout
-        timeout_s = self.min_batch_timeout_s
+        # Determine the ceiling for waiting
+        # If the user provides a larger static timeout, honor it as the safety ceiling.
+        wait_ceiling_s = max(self.min_batch_timeout_s, self.adaptive_batch_max_wait_s)
 
-        # Adaptive Logic: Bypass fixed timeout if enabled
+        # Adaptive Logic: Calculate the dynamic portion
         if self.enable_adaptive_batching:
             # Get IAT from scheduler
             iat_avg = self.scheduler.iat_ema
@@ -439,12 +440,14 @@ class EngineCore:
                 # Dynamic timeout = K * EMA(IAT)
                 patience = self.vllm_config.scheduler_config.adaptive_batch_patience_factor
                 adaptive_timeout = iat_avg * patience
-                # Clamp to max configured wait
-                timeout_s = min(adaptive_timeout, self.adaptive_batch_max_wait_s)
+                # Clamp to the determined ceiling
+                timeout_s = min(adaptive_timeout, wait_ceiling_s)
             else:
-                # No data yet (cold start), default to max wait to be safe
-                # (or could default to 0 for instant start)
-                timeout_s = self.adaptive_batch_max_wait_s
+                # No data yet (cold start), default to ceiling to be safe
+                timeout_s = wait_ceiling_s
+        else:
+            # Static Logic: Just use the provided static timeout
+            timeout_s = self.min_batch_timeout_s
 
         # Check timeout (0 means wait indefinitely)
         if timeout_s > 0:
@@ -481,7 +484,8 @@ class EngineCore:
              if iat_avg is not None:
                  patience = self.vllm_config.scheduler_config.adaptive_batch_patience_factor
                  timeout_limit = min(iat_avg * patience, self.adaptive_batch_max_wait_s)
-                 print(f"[DEBUG] Batch Wait: Adaptive Timeout={timeout_limit*1000:.2f}ms (EMA={iat_avg*1000:.2f}ms)", flush=True)
+                 logger.debug("Batch Wait: Adaptive Timeout=%.2fms (EMA=%.2fms)",
+                              timeout_limit * 1000, iat_avg * 1000)
              else:
                  timeout_limit = self.adaptive_batch_max_wait_s
         
@@ -719,6 +723,53 @@ class EngineCore:
 
     def pin_lora(self, lora_id: int) -> bool:
         return self.model_executor.pin_lora(lora_id)
+
+    def get_scheduler_config(self) -> dict[str, Any]:
+        """Get current scheduler configuration."""
+        config = self.vllm_config.scheduler_config
+        return {
+            "min_batch_size": config.min_batch_size,
+            "min_batch_timeout_ms": config.min_batch_timeout_ms,
+            "enable_adaptive_batching": config.enable_adaptive_batching,
+            "adaptive_batch_max_wait_ms": config.adaptive_batch_max_wait_ms,
+            "adaptive_batch_patience_factor":
+            config.adaptive_batch_patience_factor,
+            "adaptive_batch_ema_alpha": config.adaptive_batch_ema_alpha,
+            "adaptive_batch_clamping_factor":
+            config.adaptive_batch_clamping_factor,
+        }
+
+    def update_scheduler_config(self, params: dict[str, Any]) -> None:
+        """Update scheduler configuration at runtime."""
+        logger.info("Updating scheduler config with params: %s", params)
+        config = self.vllm_config.scheduler_config
+        
+        # Valid parameters that we allow updating at runtime
+        living_params = {
+            "min_batch_size", 
+            "min_batch_timeout_ms",
+            "enable_adaptive_batching",
+            "adaptive_batch_max_wait_ms",
+            "adaptive_batch_patience_factor",
+            "adaptive_batch_ema_alpha",
+            "adaptive_batch_clamping_factor"
+        }
+
+        for key, value in params.items():
+            if key in living_params:
+                setattr(config, key, value)
+                # Update EngineCore local mirrors for performance & correctness
+                if key == "min_batch_size":
+                    self.min_batch_size = value
+                elif key == "min_batch_timeout_ms":
+                    self.min_batch_timeout_s = value / 1000.0
+                elif key == "enable_adaptive_batching":
+                    self.enable_adaptive_batching = value
+                elif key == "adaptive_batch_max_wait_ms":
+                    self.adaptive_batch_max_wait_s = value / 1000.0
+            else:
+                logger.warning("Runtime update failed: '%s' is not a "
+                               "resizable scheduler parameter.", key)
 
     def save_sharded_state(
         self,

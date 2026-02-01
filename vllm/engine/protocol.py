@@ -141,6 +141,16 @@ class EngineClient(ABC):
         ...
 
     @abstractmethod
+    async def get_scheduler_config(self) -> dict[str, Any]:
+        """Get the current scheduler configuration."""
+        ...
+
+    @abstractmethod
+    async def update_scheduler_config(self, params: dict[str, Any]) -> None:
+        """Update the scheduler configuration at runtime."""
+        ...
+
+    @abstractmethod
     async def add_lora(self, lora_request: LoRARequest) -> bool:
         """Load a new LoRA adapter into the engine for future requests."""
         ...
